@@ -51,6 +51,16 @@ class FakeCharger:
         if self._reader is not None:
             await asyncio.gather(self._reader, return_exceptions=True)
 
+    # Stop taking anything off the socket, so pings go unanswered, as on a charger that hangs.
+    def stop_reading(self) -> None:
+        assert self._connection is not None
+        self._connection.transport.pause_reading()
+
+    # Take up reading again, to see how the hub left the connection.
+    def resume_reading(self) -> None:
+        assert self._connection is not None
+        self._connection.transport.resume_reading()
+
     @property
     def close_code(self) -> int | None:
         """The close code the hub used, once the connection has ended."""

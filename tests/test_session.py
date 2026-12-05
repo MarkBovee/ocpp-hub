@@ -294,6 +294,22 @@ async def test_stopping_the_hub_drops_chargers_without_a_closing_handshake(start
     assert hub.listener.disconnected == ["TEST0001"] and hub.listener.latest.connected is False
 
 
+# Intent: a charger that stops answering pings is dropped without a closing handshake.
+# Why: a proper close (the library keepalive sends 1011) keeps the Raedian NEO away; a lost link brings it back.
+async def test_silent_charger_is_dropped_without_a_closing_handshake(start_hub) -> None:
+    hub = await start_hub(ping_interval_s=0.05, ping_timeout_s=0.2)
+    charger = await hub.charger()
+    await charger.boot()
+
+    charger.stop_reading()
+    await asyncio.sleep(0.6)
+
+    assert hub.central.session("TEST0001") is None
+    charger.resume_reading()
+    await charger.wait_closed()
+    assert charger.close_code == 1006
+
+
 # Answer every request the hub sends until the charger has been quiet for a moment, as a charger that knows no key and
 # accepts everything would; the requests are returned in the order they came.
 async def _serve_hub_calls(charger, statuses: dict[str, str] | None = None) -> list[list]:

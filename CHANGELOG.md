@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1
+
+Not yet seen on the real charger.
+
+- Fix: a charger that is late with a websocket pong is no longer closed with a closing handshake. The Raedian NEO stays away for minutes or longer after any proper close, and the library's own keepalive closed that way (1011) after 20 seconds. The hub now pings itself, waits 60 seconds and drops the connection without a close frame, which the charger recovers from quickly.
+- Every ended charger connection is logged with its close code and reason, so a disconnect can be explained.
+
 ## 0.3.0
 
 Energy that Home Assistant can trust, and charges that survive a restart.
