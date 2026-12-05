@@ -6,7 +6,7 @@ import asyncio
 import logging
 import math
 import uuid
-from collections.abc import AsyncIterator, Callable, Coroutine, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Protocol
@@ -72,6 +72,14 @@ class Connection(Protocol):
 
     async def close(self, code: int = 1000, reason: str = "") -> None: ...
 
+    async def ping(self) -> Awaitable[float]: ...
+
+    @property
+    def close_code(self) -> int | None: ...
+
+    @property
+    def close_reason(self) -> str | None: ...
+
 
 class SessionListener(Protocol):
     """Receives what happens on the charger connections. The Home Assistant layer and the mirror both implement it."""
@@ -116,6 +124,10 @@ class SessionSettings:
 
     heartbeat_interval_s: int = 300
     call_timeout_s: float = 15.0
+    # The hub pings the charger itself. The wait for the pong is long because a busy charger on Wi-Fi can be late, and
+    # giving up costs a reconnect.
+    ping_interval_s: float = 20.0
+    ping_timeout_s: float = 60.0
     # A charger that has just connected ignores requests for a while (the NEO for about ten seconds, and a first
     # request at five seconds was never answered), so setup waits this long before its first try.
     setup_delay_s: float = 15.0
@@ -329,12 +341,20 @@ class ChargerSession:
         self._listener.on_connected(self)
         self._listener.on_snapshot(self._snapshot)
         self._start_task(self._ask_for_introduction())
+        self._start_task(self._keep_alive())
         try:
             async for message in self._connection:
                 await self._handle_message(message)
         except ConnectionClosed:
             pass
         finally:
+            # 1006 means no closing handshake: the link vanished, or the hub dropped it.
+            _LOGGER.info(
+                "Charger %s: connection ended with close code %s %r",
+                self.cp_id,
+                self._connection.close_code,
+                self._connection.close_reason,
+            )
             for task in list(self._tasks):
                 task.cancel()
             for future in self._pending.values():
@@ -346,6 +366,24 @@ class ChargerSession:
             self._snapshot = replace(self._snapshot, connected=False)
             self._listener.on_snapshot(self._snapshot)
             self._listener.on_disconnected(self.cp_id)
+
+    # Ping the charger and drop the link when no pong comes. The websocket library's own keepalive is switched off
+    # because it gives up with a proper close (1011), after which the Raedian NEO stays away for a long time.
+    async def _keep_alive(self) -> None:
+        try:
+            while True:
+                await asyncio.sleep(self._settings.ping_interval_s)
+                async with asyncio.timeout(self._settings.ping_timeout_s):
+                    await (await self._connection.ping())
+        except TimeoutError:
+            _LOGGER.warning(
+                "Charger %s did not answer a ping within %g s; dropping the connection",
+                self.cp_id,
+                self._settings.ping_timeout_s,
+            )
+            self.abort()
+        except ConnectionClosed:
+            pass
 
     # Close the connection from the hub's side.
     # Used when the same charger reconnects before the hub noticed the old link dying.

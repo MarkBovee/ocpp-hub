@@ -62,7 +62,10 @@ class CentralSystem:
 
     # Start listening on the given interface and port.
     async def start(self, host: str, port: int) -> None:
-        self._server = await serve(self._handle, host, port, subprotocols=list(SUPPORTED_SUBPROTOCOLS))
+        # The sessions ping their charger themselves, see ChargerSession._keep_alive.
+        self._server = await serve(
+            self._handle, host, port, subprotocols=list(SUPPORTED_SUBPROTOCOLS), ping_interval=None
+        )
         _LOGGER.info("OCPP server listening on %s:%s", host, port)
 
     # Stop accepting chargers and drop the open connections without a closing handshake.
