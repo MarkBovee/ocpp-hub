@@ -95,12 +95,6 @@ class VendorMirror:
         await asyncio.gather(*(link.stop() for link in links))
         self._save_queues(links)
 
-    # Save what every link still owes the vendor, without stopping anything. Home Assistant does not unload its
-    # entries when it shuts down, so this runs at its stop event too; a frame delivered after this moment may then be
-    # sent twice, which is better than not at all.
-    def save_queues(self) -> None:
-        self._save_queues(list(self._links.values()))
-
     # Hand the pending frames of each link to the memory.
     def _save_queues(self, links: list[MirrorLink]) -> None:
         if self._memory is None:

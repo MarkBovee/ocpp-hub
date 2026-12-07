@@ -263,11 +263,17 @@ class MirrorLink:
         else:
             self._pairing.abandon(token)
 
-    # The frames still owed to the vendor, the one being sent first. Boot and heartbeats are left out: a new vendor
-    # connection starts with a fresh boot anyway. Used to save the queue when Home Assistant stops.
+    # The frames still owed to the vendor, the one being sent first, for saving when the link has stopped.
+    # Left out: boot and heartbeats (a new vendor connection starts with a fresh boot), status changes (stale after a
+    # restart; the charger is asked for its status again), and a start the hub never answered, which could not be
+    # paired and would leave a transaction open at the vendor.
     def pending(self) -> list[Outgoing]:
         waiting = [*([self._in_flight] if self._in_flight is not None else []), *self._queue.items()]
-        return [item for item in waiting if item.action not in (ACTION_BOOT, ACTION_HEARTBEAT)]
+        kept = [item for item in waiting if item.action not in (ACTION_BOOT, ACTION_HEARTBEAT, ACTION_STATUS)]
+        unpaired = [item for item in kept if item.action == ACTION_START and item.hub_transaction_id is None]
+        if unpaired:
+            _LOGGER.warning("Not saving %s start(s) of %s that the hub never answered", len(unpaired), self.cp_id)
+        return [item for item in kept if item not in unpaired]
 
     # Put frames saved before a restart back in the queue, ahead of anything new, under new unique ids.
     def restore(self, items: list[Outgoing]) -> None:
