@@ -31,6 +31,14 @@ Hard rules and hard-won facts for this repository. Check them before changing `c
 - `StatusNotification.info` carries vendor JSON such as `{"channel": 16, "current": 12}`; its meaning is unconfirmed. Do not interpret it.
 - The installer app is for certified installers; the OCPP profile holds a URL and a `ChargePointSerialNumber`. The vendor cloud can set its own load-management limit (Nebula, Load Management), which can override ours.
 - In Modbus/EMS mode the charger's Home Balance and Solar Charging are off. That mode is not used by this hub.
+- A charge counts from 0 (captured 2026-12-07): `StartTransaction` `{"connectorId": 1, "meterStart": 0, "timestamp": "2026-12-07T08:27:48.000Z", "idTag": "OCPPHUB"}`, and `StopTransaction.meterStop` is the energy of the charge (298 Wh after 5 minutes at 6 A), with `reason` `Remote` after a remote stop. Timestamps always carry milliseconds.
+- The Raedian backend refuses a `StartTransaction` whose timestamp has no milliseconds with `FormationViolation: Unable to process action` and empty details. Any frame the hub builds for Raedian itself (the resync in `core/mirror_replay.py`) copies the NEO's form: `.000Z` timestamps and a meter from 0.
+
+## Vendor mirror across restarts
+
+- The pairs of hub and vendor transaction ids are stored (`ocpp_hub.mirror`). A stop whose transaction the vendor does not know is never sent with a guessed id; it is recorded as missed.
+- Missed charges are sent again with `button.ocpp_hub_<id>_resync_vendor` (or `ocpp_hub.resync_sessions` with `since` for older ones) as a start and a stop built from the history. A refusal is logged with the vendor's error and details; the charge stays missed and the button can retry it.
+- To learn what the vendor accepts, capture the charger's own frame first (logger `custom_components.ocpp_hub.frames` at debug; a restart resets it) instead of guessing at the vendor's rules.
 
 ## Reference implementation
 

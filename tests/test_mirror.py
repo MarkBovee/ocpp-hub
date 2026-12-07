@@ -421,3 +421,142 @@ async def test_vendor_password_never_reaches_the_log(start_rig: Any, caplog: pyt
     assert rig.vendor.authorizations == [f"Basic {encoded}"]
     assert "Authorization" in ours, "the header must be logged (redacted), or this test proves nothing"
     assert "s3cret" not in ours and encoded not in ours
+
+
+class MemoryRecorder:
+    """The mirror's memory as plain dicts, standing in for Home Assistant's storage across a restart."""
+
+    # Start with nothing saved.
+    def __init__(self) -> None:
+        self.saved: dict[str, dict[int, int]] = {}
+        self.outcomes: list[tuple[str, int, bool]] = []
+
+    # The saved pairs of one charger.
+    def transactions(self, cp_id: str) -> dict[int, int]:
+        return dict(self.saved.get(cp_id, {}))
+
+    # Keep the pairs of one charger.
+    def save_transactions(self, cp_id: str, pairs: dict[int, int]) -> None:
+        self.saved[cp_id] = dict(pairs)
+
+    # Record the outcome of a stop.
+    def stop_outcome(self, cp_id: str, transaction_id: int, taken: bool) -> None:
+        self.outcomes.append((cp_id, transaction_id, taken))
+
+
+# Intent: a charge that runs while Home Assistant restarts is still stopped at the vendor under the vendor's own id.
+# Why: the lost id pairs left the charges of 29 November and 6 December open at the vendor, which never processed them.
+async def test_vendor_transaction_survives_a_restart_mid_charge(start_rig: Any) -> None:
+    memory = MemoryRecorder()
+    before = await start_rig(memory=memory)
+    charger = await before.hub.charger()
+    await charger.boot()
+    start = await charger.call("StartTransaction", {"connectorId": 1, "idTag": "t", "meterStart": 1, "timestamp": "t"})
+    hub_id = start[2]["transactionId"]
+    await eventually(lambda: memory.saved.get(CHARGER), message="the pair was not saved")
+    vendor_id = memory.saved[CHARGER][hub_id]
+
+    after = await start_rig(memory=memory)
+    charger = await after.hub.charger()
+    await charger.boot()
+    await charger.call("StopTransaction", {"transactionId": hub_id, "meterStop": 2, "timestamp": "t"})
+    await eventually(lambda: after.vendor.calls_of("StopTransaction"), message="the stop did not reach the vendor")
+
+    assert after.vendor.calls_of("StopTransaction")[0][3]["transactionId"] == vendor_id
+    assert memory.outcomes == [(CHARGER, hub_id, True)] and memory.saved[CHARGER] == {}
+
+
+# Intent: a stop the vendor could not take is reported as missed, and a resync sends the charge as a start and a stop
+# under the id the vendor then hands out, after which it is reported as taken.
+# Why: charges the vendor missed must be sendable again from the hub's history, without inventing a vendor id.
+async def test_missed_charge_is_reported_and_resynced(start_rig: Any) -> None:
+    from datetime import UTC, datetime
+
+    from ocpp_hub_core.model import ChargeSession
+
+    memory = MemoryRecorder()
+    rig = await start_rig(memory=memory)
+    charger = await rig.hub.charger()
+    await charger.boot()
+    await charger.call("StopTransaction", {"transactionId": 4242, "meterStop": 2, "timestamp": "t"})
+    await eventually(lambda: memory.outcomes, message="the missed stop was not reported")
+    assert memory.outcomes == [(CHARGER, 4242, False)]
+
+    charge = ChargeSession(
+        cp_id=CHARGER,
+        connector_id=1,
+        transaction_id=4242,
+        id_tag=None,
+        started_at=datetime(2026, 11, 29, 12, 16, 57, tzinfo=UTC),
+        ended_at=datetime(2026, 11, 30, 7, 42, 12, tzinfo=UTC),
+        meter_start_wh=0.0,
+        energy_wh=66146.0,
+        stop_reason="EVDisconnected",
+    )
+    assert rig.mirror.resync(CHARGER, [charge]) == [4242]
+    await eventually(lambda: len(memory.outcomes) == 2, message="the resynced stop was not answered")
+
+    start = rig.vendor.calls_of("StartTransaction")[0][3]
+    stop = rig.vendor.calls_of("StopTransaction")[0][3]
+    assert start == {"connectorId": 1, "idTag": "OCPPHUB", "meterStart": 0, "timestamp": "2026-11-29T12:16:57.000Z"}
+    assert stop == {
+        "transactionId": 7001,
+        "idTag": "OCPPHUB",
+        "meterStop": 66146,
+        "timestamp": "2026-11-30T07:42:12.000Z",
+        "reason": "EVDisconnected",
+    }
+    assert memory.outcomes[1] == (CHARGER, 4242, True)
+
+
+# Intent: a resync is refused while the charger has no link to the vendor.
+# Why: the vendor only hears from a connected charge point; the owner must get an error, not a silent no-op.
+async def test_resync_without_a_link_is_refused(start_rig: Any) -> None:
+    from ocpp_hub_core.mirror import MirrorUnavailableError
+
+    rig = await start_rig()
+
+    with pytest.raises(MirrorUnavailableError):
+        rig.mirror.resync(CHARGER, [])
+
+
+# Intent: a resync of more charges than the pairing table holds still ends every one of them at the vendor.
+# Why: pairings made at queue time were pushed out after 64, leaving starts at the vendor that could never be stopped.
+async def test_a_long_resync_stops_every_charge(start_rig: Any) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from ocpp_hub_core.model import ChargeSession
+
+    memory = MemoryRecorder()
+    rig = await start_rig(memory=memory)
+    charger = await rig.hub.charger()
+    await charger.boot()
+    begin = datetime(2026, 8, 1, tzinfo=UTC)
+    charges = [
+        ChargeSession(CHARGER, 1, 5000 + n, "t", begin + timedelta(days=n), begin + timedelta(days=n, hours=2))
+        for n in range(70)
+    ]
+
+    rig.mirror.resync(CHARGER, charges)
+    await eventually(lambda: len(memory.outcomes) == 70, timeout=15, message="not every replayed stop was answered")
+
+    assert all(taken for _, _, taken in memory.outcomes)
+    assert len(rig.vendor.calls_of("StopTransaction")) == 70
+
+
+# Intent: a resync skips a charge whose own stop still waits for the vendor.
+# Why: sending it again would give the vendor a second start whose stop then finds no pair and stays open.
+async def test_resync_skips_a_charge_whose_stop_still_waits(start_rig: Any) -> None:
+    from datetime import UTC, datetime
+
+    from ocpp_hub_core.model import ChargeSession
+
+    rig = await start_rig()
+    charger = await rig.hub.charger()
+    await charger.boot()
+    rig.vendor.hold()
+    await charger.call("StopTransaction", {"transactionId": 4242, "meterStop": 2, "timestamp": "t"})
+    charge = ChargeSession(CHARGER, 1, 4242, "t", datetime(2026, 12, 1, tzinfo=UTC), datetime(2026, 12, 2, tzinfo=UTC))
+
+    assert rig.mirror.resync(CHARGER, [charge]) == []
+    rig.vendor.release()

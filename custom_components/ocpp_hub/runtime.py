@@ -21,7 +21,7 @@ from .core.mirror import VendorMirror
 from .core.model import ChargeMemory, ChargerSnapshot, ChargeSession, LimitMemory
 from .core.session import ChargerSession
 from .plan_sync import PlanSync
-from .session_store import ChargeStore, LimitStore, SessionStore
+from .session_store import ChargeStore, LimitStore, MirrorStore, SessionStore
 
 _LOGGER = logging.getLogger(__name__)
 # The raw OCPP frames, at debug level only; a frame can hold an id tag or a serial number, so it is off by default.
@@ -242,6 +242,7 @@ class HubRuntime:
     limits: LimitStore
     plans: PlanSync
     charges: ChargeStore
+    mirror_store: MirrorStore
 
 
 type OcppHubConfigEntry = ConfigEntry[HubRuntime]

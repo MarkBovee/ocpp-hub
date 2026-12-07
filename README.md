@@ -94,6 +94,7 @@ Entity ids are fixed by a key, not by the language of your instance. `<id>` is t
 | `number.ocpp_hub_<id>_charge_limit` | Sets the current per phase (0 to your ceiling; under 6 A pauses) |
 | `switch.ocpp_hub_<id>_charging` | Starts or stops a charge |
 | `button.ocpp_hub_<id>_clear_charge_limit`, `_apply_schedule` | Removes the hub's limit; writes the schedule helper to the charger |
+| `button.ocpp_hub_<id>_resync_vendor` | Sends the charges the vendor missed to it again (only with the vendor mirror) |
 | `sensor.ocpp_hub_<id>_model`, `_firmware`, `_error_code`, `_mirror_status`, `_mirror_queue` | Diagnostics |
 
 While the socket is not delivering, power and currents read 0 instead of unknown. While the charger is not connected,
@@ -204,6 +205,18 @@ What the mirror does:
   because its content cannot be checked.
 
 Two diagnostic sensors per charger, `_mirror_status` and `_mirror_queue`, show the state of the link.
+
+The pairs of hub and vendor transaction ids are kept in storage (`ocpp_hub.mirror`), so a charge that runs while Home
+Assistant restarts still ends at the vendor. Frames still waiting in the queue are lost on a restart.
+
+When the vendor does not get the end of a charge, the hub logs a warning and remembers the charge. Press
+`button.ocpp_hub_<id>_resync_vendor` to send each remembered charge again, as a `StartTransaction` with the charge's own
+start and a `StopTransaction` under the id the vendor then gives. The charger must be connected. Nothing is written to
+the charger.
+
+Charges missed before this version are not remembered. Send them with the action `ocpp_hub.resync_sessions` and
+`since` (for example `since: "2026-11-29 00:00:00"`): every charge that ended from then on is sent again. The vendor may
+then get a charge twice, so choose `since` just before the first missed charge.
 
 ## Troubleshooting
 

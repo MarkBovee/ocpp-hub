@@ -30,6 +30,7 @@ from .const import (
     RETIRED_ENTITY_KEYS,
     SERVICE_GET_SESSIONS,
     SERVICE_RESET_ENERGY_REGISTER,
+    SERVICE_RESYNC_SESSIONS,
     SERVICE_SET_PLAN,
     SERVICE_SET_SCHEDULE,
 )
@@ -41,9 +42,10 @@ from .core.mirror_model import COMMANDS_REJECT, MirrorSettings, MirrorSettingsEr
 from .core.raedian import PlanWindow
 from .core.schedule_plan import SchedulePlanError
 from .plan_sync import PlanSync
+from .resync import resync_charges
 from .runtime import HubListener, HubRuntime, OcppHubConfigEntry
 from .schedule_helper import WEEKDAYS
-from .session_store import ChargeStore, LimitStore, PlanStore, SessionStore
+from .session_store import ChargeStore, LimitStore, MirrorStore, PlanStore, SessionStore
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -72,6 +74,8 @@ GET_SESSIONS_SCHEMA = vol.Schema(
 
 
 RESET_ENERGY_REGISTER_SCHEMA = vol.Schema({vol.Optional("charger_id"): str})
+
+RESYNC_SESSIONS_SCHEMA = vol.Schema({vol.Optional("charger_id"): str, vol.Optional("since"): cv.datetime})
 
 
 # A limit from the service call as a float; text, nan or a number too big to be one is refused with a normal error.
@@ -183,11 +187,34 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             raise ServiceValidationError(translation_domain=DOMAIN, translation_key="charger_not_chosen")
         runtime.listener.reset_register(runtime.central, cp_id)
 
+    # Send charges to the vendor again: the ones it missed, and with `since` every charge that ended from then on.
+    # `since` is for charges missed before the hub kept track of them; the vendor may then get a charge twice.
+    async def resync_sessions(call: ServiceCall) -> dict[str, object]:
+        entries = hass.config_entries.async_loaded_entries(DOMAIN)
+        if not entries:
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="no_hub_loaded")
+        runtime = entries[0].runtime_data
+        announced = runtime.listener.announced
+        cp_id = call.data.get("charger_id") or (announced[0] if len(announced) == 1 else None)
+        if cp_id is None:
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="charger_not_chosen")
+        since = call.data.get("since")
+        if since is not None and since.tzinfo is None:
+            since = since.replace(tzinfo=dt_util.get_default_time_zone())
+        return {"queued": resync_charges(runtime, cp_id, since)}
+
     hass.services.async_register(DOMAIN, SERVICE_SET_SCHEDULE, set_schedule, schema=SET_SCHEDULE_SCHEMA)
     hass.services.async_register(
         DOMAIN, SERVICE_RESET_ENERGY_REGISTER, reset_energy_register, schema=RESET_ENERGY_REGISTER_SCHEMA
     )
     hass.services.async_register(DOMAIN, SERVICE_SET_PLAN, set_plan, schema=SET_PLAN_SCHEMA)
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_RESYNC_SESSIONS,
+        resync_sessions,
+        schema=RESYNC_SESSIONS_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
     return True
 
 
@@ -248,7 +275,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: OcppHubConfigEntry) -> b
     plan_store = PlanStore(hass)
     await plan_store.async_load()
     plans = PlanSync(hass, entry.entry_id, plan_store, entry.options)
-    mirror = VendorMirror(settings, policy=policy, plan_handler=plans) if settings is not None else None
+    mirror_store = MirrorStore(hass)
+    await mirror_store.async_load()
+    mirror = (
+        VendorMirror(settings, policy=policy, plan_handler=plans, memory=mirror_store) if settings is not None else None
+    )
     if mirror is not None:
         await mirror.start()
     central = CentralSystem([], policy=policy)
@@ -274,7 +305,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: OcppHubConfigEntry) -> b
             await mirror.stop()
         raise ConfigEntryNotReady(f"cannot listen on port {port}: {error}") from error
     try:
-        entry.runtime_data = HubRuntime(central, listener, mirror, sessions, limits, plans, charges)
+        entry.runtime_data = HubRuntime(central, listener, mirror, sessions, limits, plans, charges, mirror_store)
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     except BaseException:
         # Home Assistant never unloads an entry whose setup failed or was cancelled, so nothing else would close the
@@ -315,4 +346,5 @@ async def async_unload_entry(hass: HomeAssistant, entry: OcppHubConfigEntry) -> 
             await entry.runtime_data.limits.async_flush()
             await entry.runtime_data.charges.async_flush()
             await entry.runtime_data.plans.async_flush()
+            await entry.runtime_data.mirror_store.async_flush()
     return unloaded

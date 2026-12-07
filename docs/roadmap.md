@@ -35,10 +35,10 @@ Home Assistant is the real local OCPP 1.6 backend of a Raedian NEO 22 kW, shows 
 - [ ] Prove the charging plan on the charger and in the app: the app's reading of the plan shows the hub's windows (the format of a filled answer was assumed equal to a write; the first answer of the charger seeds the plan), and the charger follows the recurring profile. What the Raedian planning on the charger itself does is unknown; the hub no longer writes to it.
 
 - [ ] Check the vendor side of a real charge: that the status changes and the charge show up in the Raedian app, and what the vendor sends back.
-- [ ] Read the raw frames of a charge (logger `custom_components.ocpp_hub.frames` at debug) to see every measurand and field the NEO sends, and decide from that which further entities are worth making.
+- [~] Read the raw frames of a charge (logger `custom_components.ocpp_hub.frames` at debug); a 5-minute charge was captured on 2026-12-07 (start, meter values, stop), to see every measurand and field the NEO sends, and decide from that which further entities are worth making.
 - [ ] Measure a full restart of Home Assistant (a reload is measured: 14 seconds).
 - [ ] Prove that the NEO follows a recurring daily schedule (set one, watch the first change of period). The service and the read-back exist.
-- [ ] Persist the mirror queue and a charge that is running across a restart of Home Assistant (today both are lost; documented in the README).
+- [~] Mirror across a restart of Home Assistant: the vendor transaction ids are stored, and a resync button and `ocpp_hub.resync_sessions` send missed charges again. The resync worked at Raedian on 2026-12-07 (the charges of 29 November and 6 December showed up in the app); a stop after a restart mid-charge has not been seen live yet. The queue itself is still lost on a restart.
 - [ ] Optional username default for the vendor: use the charger's serial when only a password is given. Build only if the vendor answers HTTP 401.
 - [ ] Make the repository public, switch on HACS validation, tag a release. Version and changelog are still `0.1.0` / unreleased.
 - [ ] Remove the unused add-on copy on the Home Assistant server (needs the owner's yes).

@@ -48,6 +48,7 @@ from .mirror_queue import (
     connector_of,
     is_integer,
 )
+from .mirror_replay import ReplayFrames
 from .mirror_rewrite import StartPairing, translate_for_vendor
 from .plan_bridge import (
     PlanHandler,
@@ -121,8 +122,11 @@ class MirrorLink:
         clock: Callable[[], datetime] | None = None,
         policy: ControlPolicy | None = None,
         plan_handler: PlanHandler | None = None,
+        on_stop: Callable[[int, bool], None] | None = None,
     ) -> None:
         self._session = session
+        # Told for every StopTransaction whether the vendor took it, with the hub's transaction id.
+        self._on_stop = on_stop
         self._plan_handler = plan_handler
         self._policy = policy or ControlPolicy()
         # Commands being passed on to the charger; they run beside the reader, which must keep reading meanwhile.
@@ -214,6 +218,22 @@ class MirrorLink:
         elif action == ACTION_START:
             item = self._track_start(item)
         self._enqueue(item)
+
+    # Queue a finished charge again: a StartTransaction paired with the hub's id when sent, then its StopTransaction.
+    # When the vendor still knows the transaction only the stop is needed. A charge whose own stop still waits here is
+    # left alone, because that stop will end it; returns False then. The frames go behind what already waits.
+    def replay(self, frames: ReplayFrames) -> bool:
+        if self._stop_waiting(frames.hub_transaction_id):
+            return False
+        if self._transactions.to_vendor(frames.hub_transaction_id) is None:
+            self._enqueue(Outgoing(_new_id(), ACTION_START, frames.start, frames.hub_transaction_id))
+        self._enqueue(Outgoing(_new_id(), ACTION_STOP, frames.stop))
+        return True
+
+    # True when a StopTransaction for this hub transaction is queued or being sent.
+    def _stop_waiting(self, hub_id: int) -> bool:
+        waiting = [*self._queue.items(), *([self._in_flight] if self._in_flight is not None else [])]
+        return any(item.action == ACTION_STOP and item.payload.get("transactionId") == hub_id for item in waiting)
 
     # Give a StartTransaction a unique id of the mirror's own and remember which charger id it belongs to.
     # A charger can reuse an id after a restart while an earlier start still waits for an offline vendor, so pairing
@@ -592,7 +612,11 @@ class MirrorLink:
     async def _deliver(self, connection: ClientConnection, item: Outgoing) -> None:
         if item.action != ACTION_HEARTBEAT:
             self._in_flight = item
+        if item.replay_hub_id is not None:
+            self._pairing.expect(item.unique_id)
+            self._pairing.hub_answered(item.unique_id, item.replay_hub_id)
         translation = translate_for_vendor(item.action, item.payload, self._transactions)
+        taken = False
         if not translation.send:
             self._unmapped += 1
             _LOGGER.warning("Not sending %s of %s to the vendor backend: %s", item.action, self.cp_id, translation.note)
@@ -601,12 +625,22 @@ class MirrorLink:
                 _LOGGER.warning(
                     "Sending %s of %s without a transaction id: %s", item.action, self.cp_id, translation.note
                 )
-            self._accept_answer(item, await self._request(connection, item, translation.payload))
+            taken = self._accept_answer(item, await self._request(connection, item, translation.payload))
             self._delivered_on_this_connection = True
             self._end_failure_streak()
         self._in_flight = None
-        if item.action == ACTION_STOP and is_integer(item.payload.get("transactionId")):
-            self._transactions.forget(item.payload["transactionId"])
+        if item.action == ACTION_STOP and is_integer(hub_id := item.payload.get("transactionId")):
+            self._transactions.forget(hub_id)
+            self._report_stop(hub_id, taken)
+
+    # Tell the owner whether the vendor took a stop. A listener that fails must not break the link.
+    def _report_stop(self, hub_id: int, taken: bool) -> None:
+        if self._on_stop is None:
+            return
+        try:
+            self._on_stop(hub_id, taken)
+        except Exception:  # noqa: BLE001 - a storage callback must not end the vendor connection
+            _LOGGER.exception("Recording the outcome of StopTransaction %s of %s failed", hub_id, self.cp_id)
 
     # Send one request to the vendor and wait for its answer. A vendor that stays silent breaks the connection,
     # because nothing further can be sent while an answer is outstanding.
@@ -623,21 +657,23 @@ class MirrorLink:
 
     # Use the vendor's answer. The boot answer sets the heartbeat interval, and the start answer carries the vendor's
     # transaction id. All other answers are discarded: the hub, not the vendor, decides what the charger does.
-    def _accept_answer(self, item: Outgoing, answer: Frame) -> None:
+    # Returns False when the vendor answered with an error.
+    def _accept_answer(self, item: Outgoing, answer: Frame) -> bool:
         if answer[0] == MSG_CALL_ERROR:
-            detail = f"{answer[2]}: {answer[3] if len(answer) > 3 else ''}"
+            detail = f"{answer[2]}: {answer[3] if len(answer) > 3 else ''} {answer[4] if len(answer) > 4 else ''}"
             self._last_error = f"the vendor backend refused {item.action} with {detail}"
             _LOGGER.warning("Mirror link of %s: %s", self.cp_id, self._last_error)
             if item.action == ACTION_BOOT:
                 raise _BootRefusedError(str(answer[2]), self._settings.backoff_max_s)
             self._pairing.abandon(item.unique_id)
-            return
+            return False
         self._last_success = self._clock()
         result = answer[2] if isinstance(answer[2], dict) else {}
         if item.action == ACTION_BOOT:
             self._accept_boot(result)
         elif item.action == ACTION_START and is_integer(result.get("transactionId")):
             self._pairing.vendor_answered(item.unique_id, result["transactionId"])
+        return True
 
     # Take the heartbeat interval from an accepted boot, or wait out the vendor's interval after a refused one.
     def _accept_boot(self, result: dict[str, Any]) -> None:

@@ -10,19 +10,38 @@ from __future__ import annotations
 import asyncio
 import logging
 import ssl
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime
+from typing import Protocol
 
 from .control import ControlPolicy
 from .frames import Frame
 from .mirror_link import MirrorLink
 from .mirror_model import MirrorSettings, MirrorStatus
+from .mirror_replay import replay_frames
 from .model import ChargerSnapshot, ChargeSession
 from .plan_bridge import PlanHandler
 from .session import SENDER_CHARGER, SENDER_HUB, ChargerSession
 from .txid_map import TransactionIdMap
 
 _LOGGER = logging.getLogger(__name__)
+
+
+class MirrorMemory(Protocol):
+    """What the mirror keeps across a restart of Home Assistant, kept by its owner."""
+
+    # The saved pairs of hub and vendor transaction ids of one charger.
+    def transactions(self, cp_id: str) -> dict[int, int]: ...
+
+    # Save the pairs of one charger after they changed.
+    def save_transactions(self, cp_id: str, pairs: dict[int, int]) -> None: ...
+
+    # Record whether the vendor took the StopTransaction of a charge; one it did not take can be replayed later.
+    def stop_outcome(self, cp_id: str, transaction_id: int, taken: bool) -> None: ...
+
+
+class MirrorUnavailableError(Exception):
+    """A charge cannot be sent again because the charger has no link to the vendor backend right now."""
 
 
 class VendorMirror:
@@ -37,8 +56,10 @@ class VendorMirror:
         clock: Callable[[], datetime] | None = None,
         policy: ControlPolicy | None = None,
         plan_handler: PlanHandler | None = None,
+        memory: MirrorMemory | None = None,
     ) -> None:
         self._settings = settings
+        self._memory = memory
         self._ssl_context = ssl_context
         self._clock = clock
         self._policy = policy or ControlPolicy()
@@ -82,7 +103,9 @@ class VendorMirror:
         existing = self._links.get(session.cp_id)
         if existing is not None and existing.attach(session):
             return
-        transactions = self._transactions.setdefault(session.cp_id, TransactionIdMap())
+        transactions = self._transactions.get(session.cp_id)
+        if transactions is None:
+            transactions = self._transactions[session.cp_id] = self._restored_transactions(session.cp_id)
         link = MirrorLink(
             session,
             self._settings,
@@ -92,9 +115,54 @@ class VendorMirror:
             self._clock,
             self._policy,
             self._plan_handler,
+            self._stop_listener(session.cp_id),
         )
         self._links[session.cp_id] = link
         link.start()
+
+    # The transaction map of a charger as it was saved, wired to save itself again on every change.
+    def _restored_transactions(self, cp_id: str) -> TransactionIdMap:
+        memory = self._memory
+        if memory is None:
+            return TransactionIdMap()
+        pairs = memory.transactions(cp_id)
+        if pairs:
+            _LOGGER.info("Restored %s open vendor transaction(s) of %s", len(pairs), cp_id)
+        return TransactionIdMap(pairs, lambda changed: memory.save_transactions(cp_id, changed))
+
+    # The callback that hands the outcome of every StopTransaction of one charger to the memory.
+    def _stop_listener(self, cp_id: str) -> Callable[[int, bool], None] | None:
+        memory = self._memory
+        if memory is None:
+            return None
+        return lambda transaction_id, taken: memory.stop_outcome(cp_id, transaction_id, taken)
+
+    # Send finished charges of one charger to the vendor again, each as a start and a stop. Returns the transaction
+    # ids that were queued; a charge whose own stop still waits is skipped. The charger must be connected, because the
+    # vendor only talks to a charge point that is there.
+    def resync(self, cp_id: str, sessions: Iterable[ChargeSession]) -> list[int]:
+        link = self._links.get(cp_id)
+        if link is None or not link.session.snapshot.connected:
+            raise MirrorUnavailableError(f"charger {cp_id} has no link to the vendor backend")
+        queued: list[int] = []
+        for session in sessions:
+            frames = replay_frames(session)
+            if not link.replay(frames):
+                _LOGGER.info(
+                    "Charge %s of %s still has its stop waiting; not sent again", session.transaction_id, cp_id
+                )
+                continue
+            _LOGGER.info(
+                "Sending charge %s of %s to the vendor again: %s to %s, meter %s to %s Wh",
+                frames.hub_transaction_id,
+                cp_id,
+                frames.start["timestamp"],
+                frames.stop["timestamp"],
+                frames.start["meterStart"],
+                frames.stop["meterStop"],
+            )
+            queued.append(frames.hub_transaction_id)
+        return queued
 
     # The mirror reads frames, not snapshots: the link remembers what it needs from the frames themselves.
     def on_snapshot(self, snapshot: ChargerSnapshot) -> None:

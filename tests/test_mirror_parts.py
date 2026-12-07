@@ -256,3 +256,31 @@ def test_the_vendor_address_works_with_and_without_a_trailing_slash() -> None:
     without_slash = join_websocket_url("wss://vendor.example:9043/ocpp", "CP1")
 
     assert with_slash == without_slash == "wss://vendor.example:9043/ocpp/CP1"
+
+
+# Intent: a replayed charge whose stop reading is below its start reading is sent from 0 to its energy, with
+# millisecond timestamps, as the NEO itself sends a charge.
+# Why: the first resync sent a stop of 31015 Wh after a start of 395005 Wh, and Raedian refused starts without
+# milliseconds (FormationViolation); the NEO's own start on 2026-12-07 had meterStart 0 and ".000Z".
+def test_replay_mends_a_relative_stop_reading() -> None:
+    from datetime import UTC, datetime
+
+    from ocpp_hub_core.mirror_replay import replay_frames
+    from ocpp_hub_core.model import ChargeSession
+
+    charge = ChargeSession(
+        "CP",
+        1,
+        9,
+        "t",
+        datetime(2026, 12, 6, tzinfo=UTC),
+        datetime(2026, 12, 6, 9, tzinfo=UTC),
+        395005.0,
+        31015.0,
+        31015.0,
+    )
+
+    frames = replay_frames(charge)
+
+    assert (frames.start["meterStart"], frames.stop["meterStop"]) == (0, 31015)
+    assert frames.start["timestamp"] == "2026-12-06T00:00:00.000Z"

@@ -176,15 +176,23 @@ def privileged(script: str, sudo: bool) -> str:
 
 # Build an ssh invocation that shares one authenticated connection (ControlMaster).
 # A key is passed by path only and `batch` forbids any prompt, so an unauthorised key fails instead of asking.
+# OpenSSH on Windows cannot share a connection (no Unix sockets), so there every step opens its own connection.
 def ssh_command(
-    target: Target, control_path: str, *remote: str, master: bool = False, batch: bool = False
+    target: Target,
+    control_path: str,
+    *remote: str,
+    master: bool = False,
+    batch: bool = False,
+    share: bool = os.name != "nt",
 ) -> list[str]:
-    options = ["-o", f"ControlPath={control_path}", "-o", "ControlMaster=yes" if master else "ControlMaster=no"]
+    options: list[str] = []
+    if share:
+        options += ["-o", f"ControlPath={control_path}", "-o", "ControlMaster=yes" if master else "ControlMaster=no"]
     if target.key:
         options += ["-i", target.key, "-o", "IdentitiesOnly=yes"]
     if batch:
         options += ["-o", "BatchMode=yes"]
-    if master:
+    if master and share:
         options += ["-o", "ControlPersist=300"]
     return ["ssh", *options, f"{target.user}@{target.host}", *remote]
 

@@ -108,7 +108,8 @@ async def start_mirror() -> AsyncIterator[Callable[..., Awaitable[Any]]]:
     # Why: most tests differ in one or two settings only.
     async def _start(url: str, ssl_context: ssl.SSLContext | None = None, **overrides: Any) -> Any:
         defaults = {"backoff_min_s": 0.05, "backoff_max_s": 0.2, "reply_timeout_s": 2.0, "connect_timeout_s": 2.0}
-        mirror = VendorMirror(MirrorSettings(url=url, **{**defaults, **overrides}), ssl_context)
+        memory = overrides.pop("memory", None)
+        mirror = VendorMirror(MirrorSettings(url=url, **{**defaults, **overrides}), ssl_context, memory=memory)
         await mirror.start()
         mirrors.append(mirror)
         return mirror

@@ -17,6 +17,7 @@ description: "Use when testing, deploying or debugging the integration on a Home
 - It reads `HA_HOST`, `HA_SSH_USER` and the path of an SSH key (`HA_SSH_KEY`) from the git-ignored `.env`, never a password. It runs the checks, backs up the current copy outside `custom_components`, unpacks the new copy next to it, swaps, and verifies every file by sha256.
 - `--dry-run` first; it changes nothing. A restart is a separate step: `ha_restart` through HA-MCP, or `--restart --yes` when the owner approved it.
 - Deploy, restart, push, tag and GitHub posts are separate outward actions; one approval does not cover the next.
+- On Windows the tool opens one SSH connection per step, because OpenSSH there cannot share a connection. `--restart` needs `HA_API_URL` and `HA_API_TOKEN` in `.env`; without them restart with `ha_restart` through HA-MCP. The charger is back about a minute after the restart; check the `[build <commit>]` lines in the log before testing.
 
 ## Config entries and reloads
 

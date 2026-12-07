@@ -46,3 +46,16 @@ reset_energy_register:
       example: "CHARGER1"
       selector:
         text:
+
+resync_sessions:
+  fields:
+    charger_id:
+      required: false
+      example: "CHARGER1"
+      selector:
+        text:
+    since:
+      required: false
+      example: "2026-11-29 00:00:00"
+      selector:
+        datetime:

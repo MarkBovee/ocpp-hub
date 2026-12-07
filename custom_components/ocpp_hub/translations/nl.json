@@ -167,6 +167,9 @@
       },
       "apply_schedule": {
         "name": "Schema toepassen"
+      },
+      "resync_vendor": {
+        "name": "Leverancier opnieuw synchroniseren"
       }
     }
   },
@@ -212,6 +215,15 @@
     },
     "schedule_helper_unavailable": {
       "message": "De schema-helper ontbreekt of is niet beschikbaar."
+    },
+    "resync_mirror_off": {
+      "message": "De mirror naar de leverancier staat uit; stel eerst een leveranciers-URL in bij de opties."
+    },
+    "resync_nothing": {
+      "message": "Er zijn geen laadsessies die de leverancier heeft gemist. Gebruik voor oudere sessies de actie ocpp_hub.resync_sessions met since."
+    },
+    "resync_not_connected": {
+      "message": "De laadpaal heeft nu geen verbinding met de leverancier. Probeer het opnieuw als de laadpaal verbonden is."
     }
   },
   "services": {
@@ -264,6 +276,20 @@
         "charger_id": {
           "name": "Lader-ID",
           "description": "De lader waarvan het register wordt vergeten. Laat leeg als er maar één is."
+        }
+      }
+    },
+    "resync_sessions": {
+      "name": "Laadsessies opnieuw naar de leverancier sturen",
+      "description": "Stuurt afgeronde laadsessies opnieuw naar de leverancier, elk als start en stop: de sessies waarvan de leverancier het einde niet kreeg, en met since ook elke sessie die vanaf dat moment eindigde. Sessies die met since worden gestuurd kunnen dubbel bij de leverancier komen. Er wordt niets naar de laadpaal geschreven.",
+      "fields": {
+        "charger_id": {
+          "name": "Laadpaal-ID",
+          "description": "De laadpaal waarvan de sessies verstuurd worden. Leeg laten als er maar één is."
+        },
+        "since": {
+          "name": "Sinds",
+          "description": "Stuur ook elke sessie die op of na dit moment eindigde, voor sessies die gemist zijn voordat de hub dat bijhield."
         }
       }
     }

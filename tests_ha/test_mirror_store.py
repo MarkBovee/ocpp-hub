@@ -1,0 +1,38 @@
+"""The mirror's memory in Home Assistant's storage: vendor transaction ids and missed charges survive a restart."""
+
+from __future__ import annotations
+
+from homeassistant.core import HomeAssistant
+
+from custom_components.ocpp_hub.session_store import MirrorStore
+
+
+# Intent: pairs and missed charges written by one store are read back, as integers, by a new store.
+# Why: the pairs are what lets a charge that runs through a restart still end at the vendor.
+async def test_mirror_memory_survives_a_restart(hass: HomeAssistant) -> None:
+    before = MirrorStore(hass)
+    await before.async_load()
+    before.save_transactions("TEST0001", {1001: 7001})
+    before.stop_outcome("TEST0001", 1000, False)
+    await before.async_flush()
+
+    after = MirrorStore(hass)
+    await after.async_load()
+
+    assert after.transactions("TEST0001") == {1001: 7001}
+    assert after.missed("TEST0001") == {1000}
+
+
+# Intent: a missed charge is forgotten once the vendor took it, and one that is not in the history is dropped.
+# Why: the button must not keep offering charges it already sent or can never send.
+async def test_missed_charges_are_forgotten_when_taken_or_unknown(hass: HomeAssistant) -> None:
+    store = MirrorStore(hass)
+    await store.async_load()
+    store.stop_outcome("TEST0001", 1, False)
+    store.stop_outcome("TEST0001", 2, False)
+    store.stop_outcome("TEST0001", 3, False)
+
+    store.stop_outcome("TEST0001", 1, True)
+    store.drop_unknown_missed("TEST0001", {1, 2})
+
+    assert store.missed("TEST0001") == {2}

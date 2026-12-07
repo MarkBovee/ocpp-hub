@@ -167,6 +167,9 @@
       },
       "apply_schedule": {
         "name": "Apply schedule"
+      },
+      "resync_vendor": {
+        "name": "Resync vendor"
       }
     }
   },
@@ -212,6 +215,15 @@
     },
     "schedule_helper_unavailable": {
       "message": "The schedule helper is missing or unavailable."
+    },
+    "resync_mirror_off": {
+      "message": "The vendor mirror is off; set a vendor URL in the options first."
+    },
+    "resync_nothing": {
+      "message": "There are no charges the vendor missed. To send older charges, use the action ocpp_hub.resync_sessions with since."
+    },
+    "resync_not_connected": {
+      "message": "The charger has no link to the vendor backend right now. Try again when the charger is connected."
     }
   },
   "services": {
@@ -264,6 +276,20 @@
         "charger_id": {
           "name": "Charger ID",
           "description": "The charger whose register to forget. Leave empty when there is only one."
+        }
+      }
+    },
+    "resync_sessions": {
+      "name": "Resync charges to the vendor",
+      "description": "Sends finished charges to the vendor backend again, each as a start and a stop: the charges whose end the vendor did not get, and with since also every charge that ended from that moment on. Charges sent with since may reach the vendor twice. Nothing is written to the charger.",
+      "fields": {
+        "charger_id": {
+          "name": "Charger ID",
+          "description": "The charger whose charges to send. Leave empty when there is only one."
+        },
+        "since": {
+          "name": "Since",
+          "description": "Also send every charge that ended at or after this moment, for charges missed before the hub kept track of them."
         }
       }
     }
