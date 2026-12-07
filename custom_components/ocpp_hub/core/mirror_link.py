@@ -660,7 +660,7 @@ class MirrorLink:
     # Returns False when the vendor answered with an error.
     def _accept_answer(self, item: Outgoing, answer: Frame) -> bool:
         if answer[0] == MSG_CALL_ERROR:
-            detail = f"{answer[2]}: {answer[3] if len(answer) > 3 else ''}"
+            detail = f"{answer[2]}: {answer[3] if len(answer) > 3 else ''} {answer[4] if len(answer) > 4 else ''}"
             self._last_error = f"the vendor backend refused {item.action} with {detail}"
             _LOGGER.warning("Mirror link of %s: %s", self.cp_id, self._last_error)
             if item.action == ACTION_BOOT:
