@@ -430,6 +430,7 @@ class MemoryRecorder:
     def __init__(self) -> None:
         self.saved: dict[str, dict[int, int]] = {}
         self.outcomes: list[tuple[str, int, bool]] = []
+        self.queues: dict[str, list[dict[str, Any]]] = {}
 
     # The saved pairs of one charger.
     def transactions(self, cp_id: str) -> dict[int, int]:
@@ -442,6 +443,14 @@ class MemoryRecorder:
     # Record the outcome of a stop.
     def stop_outcome(self, cp_id: str, transaction_id: int, taken: bool) -> None:
         self.outcomes.append((cp_id, transaction_id, taken))
+
+    # The saved frames of one charger.
+    def queue(self, cp_id: str) -> list[dict[str, Any]]:
+        return list(self.queues.get(cp_id, []))
+
+    # Keep the frames of one charger.
+    def save_queue(self, cp_id: str, frames: list[dict[str, Any]]) -> None:
+        self.queues[cp_id] = list(frames)
 
 
 # Intent: a charge that runs while Home Assistant restarts is still stopped at the vendor under the vendor's own id.
@@ -560,3 +569,32 @@ async def test_resync_skips_a_charge_whose_stop_still_waits(start_rig: Any) -> N
 
     assert rig.mirror.resync(CHARGER, [charge]) == []
     rig.vendor.release()
+
+
+# Intent: frames still owed to an unreachable vendor when the mirror stops are sent after a restart, and a start among
+# them still pairs, so its stop reaches the vendor under the vendor's own id.
+# Why: the queue lived in memory only, so a restart while the vendor was away lost whole charges.
+async def test_the_queue_survives_a_restart(start_rig: Any) -> None:
+    memory = MemoryRecorder()
+    before = await start_rig(memory=memory)
+    charger = await before.hub.charger()
+    await charger.boot()
+    await eventually(lambda: before.vendor.calls_of("BootNotification"), message="no boot reached the vendor")
+    before.vendor.hold()
+    start = await charger.call("StartTransaction", {"connectorId": 1, "idTag": "t", "meterStart": 0, "timestamp": "t"})
+    hub_id = start[2]["transactionId"]
+    await charger.call("StopTransaction", {"transactionId": hub_id, "meterStop": 5, "timestamp": "t"})
+    await before.mirror.stop()
+    before.vendor.release()
+    assert [frame["action"] for frame in memory.queues[CHARGER]] == ["StartTransaction", "StopTransaction"]
+    assert memory.queues[CHARGER][0]["hub_transaction_id"] == hub_id
+
+    after = await start_rig(memory=memory)
+    charger = await after.hub.charger()
+    await charger.boot()
+    await eventually(lambda: after.vendor.calls_of("StopTransaction"), message="the saved stop was not sent")
+
+    assert after.vendor.calls_of("StartTransaction")[0][3]["idTag"] == "t"
+    assert after.vendor.calls_of("StopTransaction")[0][3]["transactionId"] == 7001
+    assert memory.queues[CHARGER] == []
+    assert memory.outcomes[-1] == (CHARGER, hub_id, True)

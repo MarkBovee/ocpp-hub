@@ -207,7 +207,8 @@ What the mirror does:
 Two diagnostic sensors per charger, `_mirror_status` and `_mirror_queue`, show the state of the link.
 
 The pairs of hub and vendor transaction ids are kept in storage (`ocpp_hub.mirror`), so a charge that runs while Home
-Assistant restarts still ends at the vendor. Frames still waiting in the queue are lost on a restart.
+Assistant restarts still ends at the vendor. Frames still waiting in the queue when Home Assistant stops are stored
+too and sent first after the restart; a frame that was on its way at that moment may reach the vendor twice.
 
 When the vendor does not get the end of a charge, the hub logs a warning and remembers the charge. Press
 `button.ocpp_hub_<id>_resync_vendor` to send each remembered charge again, as a `StartTransaction` with the charge's own

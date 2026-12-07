@@ -227,6 +227,8 @@ class MirrorStore:
         # Charges sent again and not answered yet, so a second press does not send them twice. Not saved: after a
         # restart the queue they were in is gone too.
         self._replaying: dict[str, set[int]] = {}
+        # Frames still owed to the vendor when Home Assistant stopped, as stored JSON; the mirror reads them back.
+        self._queues: dict[str, list[dict[str, Any]]] = {}
 
     # Read what was saved. A charger whose record cannot be read starts empty, with a warning.
     async def async_load(self) -> None:
@@ -238,6 +240,12 @@ class MirrorStore:
                 self._transactions[cp_id] = {int(hub): int(vendor) for hub, vendor in pairs.items()}
             except TypeError, ValueError, AttributeError:
                 _LOGGER.warning("Skipping unreadable vendor transactions in storage")
+        queues = stored.get("queues")
+        for cp_id, frames in queues.items() if isinstance(queues, dict) else []:
+            if isinstance(frames, list):
+                self._queues[cp_id] = [frame for frame in frames if isinstance(frame, dict)]
+            else:
+                _LOGGER.warning("Skipping an unreadable saved mirror queue in storage")
         missed = stored.get("missed")
         for cp_id, ids in missed.items() if isinstance(missed, dict) else []:
             try:
@@ -290,6 +298,18 @@ class MirrorStore:
     def replaying(self, cp_id: str) -> set[int]:
         return set(self._replaying.get(cp_id, set()))
 
+    # The frames of one charger still owed to the vendor at the last stop.
+    def queue(self, cp_id: str) -> list[dict[str, Any]]:
+        return list(self._queues.get(cp_id, []))
+
+    # Keep the frames of one charger still owed to the vendor and schedule a save; an empty list clears them.
+    def save_queue(self, cp_id: str, frames: list[dict[str, Any]]) -> None:
+        if frames:
+            self._queues[cp_id] = list(frames)
+        else:
+            self._queues.pop(cp_id, None)
+        self._schedule_save()
+
     # Save now; used when the entry unloads.
     async def async_flush(self) -> None:
         await self._store.async_save(self._data())
@@ -306,4 +326,5 @@ class MirrorStore:
                 for cp_id, pairs in self._transactions.items()
             },
             "missed": {cp_id: sorted(ids) for cp_id, ids in self._missed.items() if ids},
+            "queues": dict(self._queues),
         }

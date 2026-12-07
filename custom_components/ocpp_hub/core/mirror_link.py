@@ -256,8 +256,31 @@ class MirrorLink:
         hub_id = frame[2].get("transactionId") if frame[0] == MSG_CALL_RESULT and isinstance(frame[2], dict) else None
         if is_integer(hub_id):
             self._pairing.hub_answered(token, hub_id)
+            # The waiting start keeps the hub's id, so it still pairs if it is saved and sent after a restart.
+            if not self._queue.set_hub_transaction(token, hub_id) and self._in_flight is not None:
+                if self._in_flight.unique_id == token:
+                    self._in_flight = replace(self._in_flight, hub_transaction_id=hub_id)
         else:
             self._pairing.abandon(token)
+
+    # The frames still owed to the vendor, the one being sent first, for saving when the link has stopped.
+    # Left out: boot and heartbeats (a new vendor connection starts with a fresh boot), status changes (stale after a
+    # restart; the charger is asked for its status again), and a start the hub never answered, which could not be
+    # paired and would leave a transaction open at the vendor.
+    def pending(self) -> list[Outgoing]:
+        waiting = [*([self._in_flight] if self._in_flight is not None else []), *self._queue.items()]
+        kept = [item for item in waiting if item.action not in (ACTION_BOOT, ACTION_HEARTBEAT, ACTION_STATUS)]
+        unpaired = [item for item in kept if item.action == ACTION_START and item.hub_transaction_id is None]
+        if unpaired:
+            _LOGGER.warning("Not saving %s start(s) of %s that the hub never answered", len(unpaired), self.cp_id)
+        return [item for item in kept if item not in unpaired]
+
+    # Put frames saved before a restart back in the queue, ahead of anything new, under new unique ids.
+    def restore(self, items: list[Outgoing]) -> None:
+        for item in reversed(items):
+            self._queue.push_front(replace(item, unique_id=_new_id()))
+        if items:
+            self._wakeup.set()
 
     # Queue a frame, count what the size limit made us drop, and wake the sender.
     def _enqueue(self, item: Outgoing) -> None:
@@ -612,9 +635,9 @@ class MirrorLink:
     async def _deliver(self, connection: ClientConnection, item: Outgoing) -> None:
         if item.action != ACTION_HEARTBEAT:
             self._in_flight = item
-        if item.replay_hub_id is not None:
+        if item.hub_transaction_id is not None:
             self._pairing.expect(item.unique_id)
-            self._pairing.hub_answered(item.unique_id, item.replay_hub_id)
+            self._pairing.hub_answered(item.unique_id, item.hub_transaction_id)
         translation = translate_for_vendor(item.action, item.payload, self._transactions)
         taken = False
         if not translation.send:

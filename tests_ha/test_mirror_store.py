@@ -36,3 +36,24 @@ async def test_missed_charges_are_forgotten_when_taken_or_unknown(hass: HomeAssi
     store.drop_unknown_missed("TEST0001", {1, 2})
 
     assert store.missed("TEST0001") == {2}
+
+
+# Intent: a saved mirror queue is read back by a new store, and an empty list clears it.
+# Why: the frames owed to the vendor at a restart must come back once and not be sent again on the next restart.
+async def test_mirror_queue_survives_a_restart_and_clears(hass: HomeAssistant) -> None:
+    frame = {
+        "action": "StopTransaction",
+        "payload": {"transactionId": 1001, "meterStop": 5},
+        "hub_transaction_id": None,
+    }
+    before = MirrorStore(hass)
+    await before.async_load()
+    before.save_queue("TEST0001", [frame])
+    await before.async_flush()
+
+    after = MirrorStore(hass)
+    await after.async_load()
+    restored = after.queue("TEST0001")
+    after.save_queue("TEST0001", [])
+
+    assert restored == [frame] and after.queue("TEST0001") == []

@@ -26,9 +26,24 @@ class Outgoing:
     unique_id: str
     action: str
     payload: dict[str, Any]
-    # The hub's transaction id of a replayed StartTransaction. It is paired when the frame is sent, not when queued,
-    # so a long resync cannot push its pairings out of the pairing table's size limit before they are used.
-    replay_hub_id: int | None = None
+    # The hub's transaction id of a StartTransaction, once known: set for a replayed charge, and for a live start once
+    # the hub answered it. It is paired with the vendor's id when the frame is sent, so a long resync cannot push its
+    # pairings out of the pairing table's size limit, and a start restored after a restart still pairs.
+    hub_transaction_id: int | None = None
+
+    # The frame as plain JSON values, for storage across a restart.
+    def to_dict(self) -> dict[str, Any]:
+        return {"action": self.action, "payload": self.payload, "hub_transaction_id": self.hub_transaction_id}
+
+    # Read a stored frame back under a new unique id; the vendor may have seen the old one. Bad input raises.
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any], unique_id: str) -> Outgoing:
+        action, payload, hub_id = data["action"], data["payload"], data.get("hub_transaction_id")
+        if not isinstance(action, str) or not isinstance(payload, dict):
+            raise ValueError("a stored frame needs an action and a payload")
+        if hub_id is not None and not is_integer(hub_id):
+            raise ValueError("a stored hub transaction id must be an integer")
+        return cls(unique_id, action, payload, hub_id)
 
 
 # True for a real integer. A bool is an int in Python but never a connector or transaction id.
@@ -63,6 +78,14 @@ class OutgoingQueue:
     def actions(self) -> list[str]:
         """The actions of the waiting frames, oldest first (for logs and tests)."""
         return [item.action for item in self._items]
+
+    # Give the waiting frame with this unique id the hub's transaction id. Returns False when no such frame waits.
+    def set_hub_transaction(self, unique_id: str, hub_id: int) -> bool:
+        for index, item in enumerate(self._items):
+            if item.unique_id == unique_id:
+                self._items[index] = replace(item, hub_transaction_id=hub_id)
+                return True
+        return False
 
     # The waiting frames, oldest first, without taking them.
     def items(self) -> list[Outgoing]:
