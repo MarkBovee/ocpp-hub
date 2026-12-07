@@ -64,6 +64,10 @@ class OutgoingQueue:
         """The actions of the waiting frames, oldest first (for logs and tests)."""
         return [item.action for item in self._items]
 
+    # The waiting frames, oldest first, without taking them.
+    def items(self) -> list[Outgoing]:
+        return list(self._items)
+
     # Add a frame at the back and return how many frames had to be dropped to stay within the capacity.
     def push(self, item: Outgoing) -> int:
         self._items.append(item)

@@ -137,15 +137,21 @@ class VendorMirror:
             return None
         return lambda transaction_id, taken: memory.stop_outcome(cp_id, transaction_id, taken)
 
-    # Send finished charges of one charger to the vendor again, each as a start and a stop. Returns how many were
-    # queued. The charger must be connected, because the vendor only talks to a charge point that is there.
-    def resync(self, cp_id: str, sessions: Iterable[ChargeSession]) -> int:
+    # Send finished charges of one charger to the vendor again, each as a start and a stop. Returns the transaction
+    # ids that were queued; a charge whose own stop still waits is skipped. The charger must be connected, because the
+    # vendor only talks to a charge point that is there.
+    def resync(self, cp_id: str, sessions: Iterable[ChargeSession]) -> list[int]:
         link = self._links.get(cp_id)
-        if link is None:
+        if link is None or not link.session.snapshot.connected:
             raise MirrorUnavailableError(f"charger {cp_id} has no link to the vendor backend")
-        count = 0
+        queued: list[int] = []
         for session in sessions:
             frames = replay_frames(session)
+            if not link.replay(frames):
+                _LOGGER.info(
+                    "Charge %s of %s still has its stop waiting; not sent again", session.transaction_id, cp_id
+                )
+                continue
             _LOGGER.info(
                 "Sending charge %s of %s to the vendor again: %s to %s, meter %s to %s Wh",
                 frames.hub_transaction_id,
@@ -155,9 +161,8 @@ class VendorMirror:
                 frames.start["meterStart"],
                 frames.stop["meterStop"],
             )
-            link.replay(frames)
-            count += 1
-        return count
+            queued.append(frames.hub_transaction_id)
+        return queued
 
     # The mirror reads frames, not snapshots: the link remembers what it needs from the frames themselves.
     def on_snapshot(self, snapshot: ChargerSnapshot) -> None:

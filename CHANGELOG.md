@@ -12,6 +12,9 @@ Not yet seen on the real charger.
 - New button `button.ocpp_hub_<id>_resync_vendor` sends the charges the vendor missed to it again, each as a start and
   a stop built from the hub's history. The new action `ocpp_hub.resync_sessions` does the same and, with `since`, also
   sends every charge that ended from that moment on, for charges missed before this version.
+- A resync skips a charge whose own stop still waits for the vendor, also sends a finished charge that still holds a
+  vendor transaction (its stop was lost), needs the charger to be connected, and forgets missed charges that are not in
+  the history.
 
 ## 0.3.0
 

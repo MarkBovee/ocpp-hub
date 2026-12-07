@@ -269,6 +269,15 @@ class MirrorStore:
             missed.add(transaction_id)
         self._schedule_save()
 
+    # Forget missed charges that are not in the history, which the resync cannot send; logs how many.
+    def drop_unknown_missed(self, cp_id: str, known: set[int]) -> None:
+        missed = self._missed.get(cp_id, set())
+        unknown = missed - known
+        if unknown:
+            _LOGGER.warning("Forgetting %s missed charge(s) of %s that are not in the history", len(unknown), cp_id)
+            missed -= unknown
+            self._schedule_save()
+
     # The transaction ids of the charges of one charger that the vendor missed.
     def missed(self, cp_id: str) -> set[int]:
         return set(self._missed.get(cp_id, set()))

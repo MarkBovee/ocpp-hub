@@ -493,7 +493,7 @@ async def test_missed_charge_is_reported_and_resynced(start_rig: Any) -> None:
         energy_wh=66146.0,
         stop_reason="EVDisconnected",
     )
-    assert rig.mirror.resync(CHARGER, [charge]) == 1
+    assert rig.mirror.resync(CHARGER, [charge]) == [4242]
     await eventually(lambda: len(memory.outcomes) == 2, message="the resynced stop was not answered")
 
     start = rig.vendor.calls_of("StartTransaction")[0][3]
@@ -542,3 +542,21 @@ async def test_a_long_resync_stops_every_charge(start_rig: Any) -> None:
 
     assert all(taken for _, _, taken in memory.outcomes)
     assert len(rig.vendor.calls_of("StopTransaction")) == 70
+
+
+# Intent: a resync skips a charge whose own stop still waits for the vendor.
+# Why: sending it again would give the vendor a second start whose stop then finds no pair and stays open.
+async def test_resync_skips_a_charge_whose_stop_still_waits(start_rig: Any) -> None:
+    from datetime import UTC, datetime
+
+    from ocpp_hub_core.model import ChargeSession
+
+    rig = await start_rig()
+    charger = await rig.hub.charger()
+    await charger.boot()
+    rig.vendor.hold()
+    await charger.call("StopTransaction", {"transactionId": 4242, "meterStop": 2, "timestamp": "t"})
+    charge = ChargeSession(CHARGER, 1, 4242, "t", datetime(2026, 12, 1, tzinfo=UTC), datetime(2026, 12, 2, tzinfo=UTC))
+
+    assert rig.mirror.resync(CHARGER, [charge]) == []
+    rig.vendor.release()

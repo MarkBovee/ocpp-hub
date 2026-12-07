@@ -219,12 +219,21 @@ class MirrorLink:
             item = self._track_start(item)
         self._enqueue(item)
 
-    # Queue a finished charge again: a StartTransaction already paired with the hub's id, then its StopTransaction.
-    # When the vendor still knows the transaction only the stop is needed. The frames go behind what already waits.
-    def replay(self, frames: ReplayFrames) -> None:
+    # Queue a finished charge again: a StartTransaction paired with the hub's id when sent, then its StopTransaction.
+    # When the vendor still knows the transaction only the stop is needed. A charge whose own stop still waits here is
+    # left alone, because that stop will end it; returns False then. The frames go behind what already waits.
+    def replay(self, frames: ReplayFrames) -> bool:
+        if self._stop_waiting(frames.hub_transaction_id):
+            return False
         if self._transactions.to_vendor(frames.hub_transaction_id) is None:
             self._enqueue(Outgoing(_new_id(), ACTION_START, frames.start, frames.hub_transaction_id))
         self._enqueue(Outgoing(_new_id(), ACTION_STOP, frames.stop))
+        return True
+
+    # True when a StopTransaction for this hub transaction is queued or being sent.
+    def _stop_waiting(self, hub_id: int) -> bool:
+        waiting = [*self._queue.items(), *([self._in_flight] if self._in_flight is not None else [])]
+        return any(item.action == ACTION_STOP and item.payload.get("transactionId") == hub_id for item in waiting)
 
     # Give a StartTransaction a unique id of the mirror's own and remember which charger id it belongs to.
     # A charger can reuse an id after a restart while an earlier start still waits for an offline vendor, so pairing
