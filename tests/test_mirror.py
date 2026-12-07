@@ -498,12 +498,12 @@ async def test_missed_charge_is_reported_and_resynced(start_rig: Any) -> None:
 
     start = rig.vendor.calls_of("StartTransaction")[0][3]
     stop = rig.vendor.calls_of("StopTransaction")[0][3]
-    assert start == {"connectorId": 1, "idTag": "OCPPHUB", "meterStart": 0, "timestamp": "2026-11-29T12:16:57Z"}
+    assert start == {"connectorId": 1, "idTag": "OCPPHUB", "meterStart": 0, "timestamp": "2026-11-29T12:16:57.000Z"}
     assert stop == {
         "transactionId": 7001,
         "idTag": "OCPPHUB",
         "meterStop": 66146,
-        "timestamp": "2026-11-30T07:42:12Z",
+        "timestamp": "2026-11-30T07:42:12.000Z",
         "reason": "EVDisconnected",
     }
     assert memory.outcomes[1] == (CHARGER, 4242, True)

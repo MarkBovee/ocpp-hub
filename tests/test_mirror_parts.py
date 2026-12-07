@@ -258,9 +258,10 @@ def test_the_vendor_address_works_with_and_without_a_trailing_slash() -> None:
     assert with_slash == without_slash == "wss://vendor.example:9043/ocpp/CP1"
 
 
-# Intent: a replayed charge whose stop reading is below its start reading ends at the start plus its energy.
-# Why: the NEO counts the stop from the start of the charge while the hub keeps the absolute register as the start;
-# the first resync sent a stop of 31015 Wh after a start of 395005 Wh.
+# Intent: a replayed charge whose stop reading is below its start reading is sent from 0 to its energy, with
+# millisecond timestamps, as the NEO itself sends a charge.
+# Why: the first resync sent a stop of 31015 Wh after a start of 395005 Wh, and Raedian refused starts without
+# milliseconds (FormationViolation); the NEO's own start on 2026-12-07 had meterStart 0 and ".000Z".
 def test_replay_mends_a_relative_stop_reading() -> None:
     from datetime import UTC, datetime
 
@@ -281,4 +282,5 @@ def test_replay_mends_a_relative_stop_reading() -> None:
 
     frames = replay_frames(charge)
 
-    assert (frames.start["meterStart"], frames.stop["meterStop"]) == (395005, 426020)
+    assert (frames.start["meterStart"], frames.stop["meterStop"]) == (0, 31015)
+    assert frames.start["timestamp"] == "2026-12-06T00:00:00.000Z"

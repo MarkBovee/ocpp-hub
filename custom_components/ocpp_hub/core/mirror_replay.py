@@ -24,23 +24,24 @@ class ReplayFrames:
     stop: dict[str, Any]
 
 
-# OCPP timestamps in UTC with a Z, the form chargers send.
+# OCPP timestamps in UTC with milliseconds and a Z, the form the Raedian NEO sends ("2026-12-07T08:27:48.000Z").
+# The Raedian backend refused replayed starts without the milliseconds (FormationViolation).
 def _ocpp_time(moment: datetime) -> str:
     aware = moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
-    return aware.astimezone(UTC).isoformat().replace("+00:00", "Z")
+    return aware.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 # Build the StartTransaction and StopTransaction of a finished charge.
-# The meter values are the charger's own when they make sense together. The Raedian NEO counts its stop reading from
-# the start of the charge while the hub records the absolute register as the start, so a stop reading below the start
-# is replaced by the start plus the charge's energy; the vendor then sees the right amount either way.
+# The meter values are the charger's own when they make sense together. The Raedian NEO counts a charge from 0
+# (meterStart 0, meterStop the charge's energy) while the hub records the absolute register as the start, so a stop
+# reading below the start is sent the NEO's way: from 0 to the charge's energy.
 def replay_frames(session: ChargeSession) -> ReplayFrames:
     meter_start = round(session.meter_start_wh or 0)
-    energy = round(session.energy_wh or 0)
     stop_reading = session.meter_stop_wh
-    meter_stop = (
-        round(stop_reading) if stop_reading is not None and stop_reading >= meter_start else meter_start + energy
-    )
+    if stop_reading is not None and stop_reading >= meter_start:
+        meter_stop = round(stop_reading)
+    else:
+        meter_start, meter_stop = 0, round(session.energy_wh or 0)
     # OCPP requires an id tag; a record without one gets the tag of a charge the hub started itself.
     id_tag = session.id_tag or HUB_ID_TAG
     start = {
