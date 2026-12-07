@@ -60,3 +60,15 @@ def test_ssh_command_is_batch_and_key_only() -> None:
     assert "BatchMode=yes" in command and "IdentitiesOnly=yes" in command
     assert command[command.index("-i") + 1] == "/k"
     assert command[-2:] == ["u@h", "true"]
+
+
+# Intent: without connection sharing no ControlMaster option is passed; with it, the master persists.
+# Why: OpenSSH on Windows cannot share a connection, and the deploy failed there on its very first step.
+def test_ssh_command_shares_the_connection_only_when_asked() -> None:
+    target = deploy.Target("h", "u", key="/k")
+
+    alone = deploy.ssh_command(target, "/tmp/cp", "true", master=True, share=False)
+    shared = deploy.ssh_command(target, "/tmp/cp", "true", master=True, share=True)
+
+    assert not any(option.startswith("Control") for option in alone)
+    assert "ControlMaster=yes" in shared and "ControlPersist=300" in shared
