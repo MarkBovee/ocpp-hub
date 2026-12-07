@@ -12,12 +12,13 @@ import logging
 import ssl
 from collections.abc import Callable, Iterable
 from datetime import datetime
-from typing import Protocol
+from typing import Any, Protocol
 
 from .control import ControlPolicy
 from .frames import Frame
 from .mirror_link import MirrorLink
 from .mirror_model import MirrorSettings, MirrorStatus
+from .mirror_queue import Outgoing
 from .mirror_replay import replay_frames
 from .model import ChargerSnapshot, ChargeSession
 from .plan_bridge import PlanHandler
@@ -38,6 +39,12 @@ class MirrorMemory(Protocol):
 
     # Record whether the vendor took the StopTransaction of a charge; one it did not take can be replayed later.
     def stop_outcome(self, cp_id: str, transaction_id: int, taken: bool) -> None: ...
+
+    # The frames of one charger that were still owed to the vendor when Home Assistant stopped.
+    def queue(self, cp_id: str) -> list[dict[str, Any]]: ...
+
+    # Save the frames of one charger still owed to the vendor; an empty list clears them.
+    def save_queue(self, cp_id: str, frames: list[dict[str, Any]]) -> None: ...
 
 
 class MirrorUnavailableError(Exception):
@@ -79,12 +86,30 @@ class VendorMirror:
         self._started = True
         _LOGGER.info("Vendor mirror ready (commands from the vendor backend are refused)")
 
-    # Close every link to the vendor backend.
+    # Close every link to the vendor backend and save what each still owed the vendor, so a restart of Home Assistant
+    # does not lose it. The links are stopped first, so nothing changes in their queues while they are read.
     async def stop(self) -> None:
         self._started = False
         links = list(self._links.values())
         self._links.clear()
         await asyncio.gather(*(link.stop() for link in links))
+        self._save_queues(links)
+
+    # Save what every link still owes the vendor, without stopping anything. Home Assistant does not unload its
+    # entries when it shuts down, so this runs at its stop event too; a frame delivered after this moment may then be
+    # sent twice, which is better than not at all.
+    def save_queues(self) -> None:
+        self._save_queues(list(self._links.values()))
+
+    # Hand the pending frames of each link to the memory.
+    def _save_queues(self, links: list[MirrorLink]) -> None:
+        if self._memory is None:
+            return
+        for link in links:
+            frames = [item.to_dict() for item in link.pending()]
+            self._memory.save_queue(link.cp_id, frames)
+            if frames:
+                _LOGGER.info("Saved %s frame(s) of %s still owed to the vendor backend", len(frames), link.cp_id)
 
     # The link status of one charger, or None when it has no link right now.
     def status(self, cp_id: str) -> MirrorStatus | None:
@@ -118,7 +143,28 @@ class VendorMirror:
             self._stop_listener(session.cp_id),
         )
         self._links[session.cp_id] = link
+        link.restore(self._restored_queue(session.cp_id))
         link.start()
+
+    # The frames saved for a charger at the last stop, read once: they are cleared as soon as a link holds them.
+    # A frame that cannot be read is skipped with a warning, so one damaged entry does not cost the rest.
+    def _restored_queue(self, cp_id: str) -> list[Outgoing]:
+        memory = self._memory
+        if memory is None:
+            return []
+        records = memory.queue(cp_id)
+        if not records:
+            return []
+        memory.save_queue(cp_id, [])
+        restored: list[Outgoing] = []
+        for record in records:
+            try:
+                restored.append(Outgoing.from_dict(record, ""))
+            except KeyError, TypeError, ValueError:
+                _LOGGER.warning("Skipping an unreadable saved frame of %s", cp_id)
+        if restored:
+            _LOGGER.info("Restored %s frame(s) of %s still owed to the vendor backend", len(restored), cp_id)
+        return restored
 
     # The transaction map of a charger as it was saved, wired to save itself again on every change.
     def _restored_transactions(self, cp_id: str) -> TransactionIdMap:

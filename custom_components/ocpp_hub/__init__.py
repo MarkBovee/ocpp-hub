@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import time
 from pathlib import Path
 
 import voluptuous as vol
-from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
+from homeassistant.core import Event, HomeAssistant, ServiceCall, SupportsResponse, callback
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
@@ -313,6 +314,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: OcppHubConfigEntry) -> b
         await _stop_runtime(central, mirror)
         raise
     entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
+    if mirror is not None:
+        entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _save_mirror_queues(mirror)))
     _LOGGER.info(
         "[build %s] OCPP Hub listening on port %s, vendor mirror %s", build, central.port, "on" if mirror else "off"
     )
@@ -323,6 +326,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: OcppHubConfigEntry) -> b
 # Reloading drops the charger connection; it redials by itself.
 async def _async_reload_entry(hass: HomeAssistant, entry: OcppHubConfigEntry) -> None:
     await hass.config_entries.async_reload(entry.entry_id)
+
+
+# The stop-event handler that saves what the mirror still owes the vendor. Home Assistant does not unload entries when
+# it shuts down, so without it the mirror queue would be lost on every restart; storage writes it at the final save.
+def _save_mirror_queues(mirror: VendorMirror) -> Callable[[Event], None]:
+    # Save the pending frames when Home Assistant stops.
+    @callback
+    def save(_event: Event) -> None:
+        mirror.save_queues()
+
+    return save
 
 
 # Close the server, then the mirror, and close the mirror even when closing the server raised.
