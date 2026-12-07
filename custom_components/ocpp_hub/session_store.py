@@ -207,3 +207,94 @@ class PlanStore:
             },
             "planning": dict(self._planning),
         }
+
+
+MIRROR_STORAGE_KEY = f"{DOMAIN}.mirror"
+
+
+class MirrorStore:
+    """What the vendor mirror keeps across a restart: the open vendor transactions and the charges the vendor missed.
+
+    Without the transactions a charge that runs while Home Assistant restarts cannot be stopped at the vendor, and
+    stays open there. A missed charge is one whose StopTransaction the vendor did not take; it can be sent again.
+    """
+
+    # Keep the storage handle; nothing is read until async_load.
+    def __init__(self, hass: HomeAssistant) -> None:
+        self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, MIRROR_STORAGE_KEY)
+        self._transactions: dict[str, dict[int, int]] = {}
+        self._missed: dict[str, set[int]] = {}
+        # Charges sent again and not answered yet, so a second press does not send them twice. Not saved: after a
+        # restart the queue they were in is gone too.
+        self._replaying: dict[str, set[int]] = {}
+
+    # Read what was saved. A charger whose record cannot be read starts empty, with a warning.
+    async def async_load(self) -> None:
+        stored = await self._store.async_load()
+        stored = stored if isinstance(stored, dict) else {}
+        transactions = stored.get("transactions")
+        for cp_id, pairs in transactions.items() if isinstance(transactions, dict) else []:
+            try:
+                self._transactions[cp_id] = {int(hub): int(vendor) for hub, vendor in pairs.items()}
+            except TypeError, ValueError, AttributeError:
+                _LOGGER.warning("Skipping unreadable vendor transactions in storage")
+        missed = stored.get("missed")
+        for cp_id, ids in missed.items() if isinstance(missed, dict) else []:
+            try:
+                self._missed[cp_id] = {int(transaction_id) for transaction_id in ids}
+            except TypeError, ValueError:
+                _LOGGER.warning("Skipping an unreadable list of missed charges in storage")
+
+    # The saved pairs of one charger.
+    def transactions(self, cp_id: str) -> dict[int, int]:
+        return dict(self._transactions.get(cp_id, {}))
+
+    # Keep the pairs of one charger and schedule a save.
+    def save_transactions(self, cp_id: str, pairs: dict[int, int]) -> None:
+        self._transactions[cp_id] = dict(pairs)
+        self._schedule_save()
+
+    # Remember a charge the vendor did not take, or forget it once the vendor took it.
+    def stop_outcome(self, cp_id: str, transaction_id: int, taken: bool) -> None:
+        self._replaying.get(cp_id, set()).discard(transaction_id)
+        missed = self._missed.setdefault(cp_id, set())
+        if taken:
+            missed.discard(transaction_id)
+        else:
+            _LOGGER.warning(
+                "The vendor backend did not get the end of charge %s of %s; the resync button can send it",
+                transaction_id,
+                cp_id,
+            )
+            missed.add(transaction_id)
+        self._schedule_save()
+
+    # The transaction ids of the charges of one charger that the vendor missed.
+    def missed(self, cp_id: str) -> set[int]:
+        return set(self._missed.get(cp_id, set()))
+
+    # Mark charges as being sent again; they are left out of the next resync until the vendor answered their stop.
+    def mark_replaying(self, cp_id: str, transaction_ids: set[int]) -> None:
+        self._replaying.setdefault(cp_id, set()).update(transaction_ids)
+
+    # The charges of one charger that are being sent again right now.
+    def replaying(self, cp_id: str) -> set[int]:
+        return set(self._replaying.get(cp_id, set()))
+
+    # Save now; used when the entry unloads.
+    async def async_flush(self) -> None:
+        await self._store.async_save(self._data())
+
+    # Save a little later, so a burst of changes becomes one write.
+    def _schedule_save(self) -> None:
+        self._store.async_delay_save(self._data, SAVE_DELAY_S)
+
+    # The memory as the JSON that is written. JSON keys are strings, so the hub ids are written as text.
+    def _data(self) -> dict[str, Any]:
+        return {
+            "transactions": {
+                cp_id: {str(hub): vendor for hub, vendor in pairs.items()}
+                for cp_id, pairs in self._transactions.items()
+            },
+            "missed": {cp_id: sorted(ids) for cp_id, ids in self._missed.items() if ids},
+        }

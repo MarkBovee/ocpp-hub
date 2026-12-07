@@ -26,6 +26,9 @@ class Outgoing:
     unique_id: str
     action: str
     payload: dict[str, Any]
+    # The hub's transaction id of a replayed StartTransaction. It is paired when the frame is sent, not when queued,
+    # so a long resync cannot push its pairings out of the pairing table's size limit before they are used.
+    replay_hub_id: int | None = None
 
 
 # True for a real integer. A bool is an int in Python but never a connector or transaction id.

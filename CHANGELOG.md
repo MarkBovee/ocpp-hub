@@ -6,6 +6,12 @@ Not yet seen on the real charger.
 
 - Fix: a charger that is late with a websocket pong is no longer closed with a closing handshake. The Raedian NEO stays away for minutes or longer after any proper close, and the library's own keepalive closed that way (1011) after 20 seconds. The hub now pings itself, waits 60 seconds and drops the connection without a close frame, which the charger recovers from quickly.
 - Every ended charger connection is logged with its close code and reason, so a disconnect can be explained.
+- Fix: a charge that runs while Home Assistant restarts now ends at the vendor too. The pairs of hub and vendor
+  transaction ids were kept in memory only, so after a restart the mirror did not send the `StopTransaction`, and the
+  vendor never closed or processed the charge. The pairs are now stored in `ocpp_hub.mirror`.
+- New button `button.ocpp_hub_<id>_resync_vendor` sends the charges the vendor missed to it again, each as a start and
+  a stop built from the hub's history. The new action `ocpp_hub.resync_sessions` does the same and, with `since`, also
+  sends every charge that ended from that moment on, for charges missed before this version.
 
 ## 0.3.0
 
