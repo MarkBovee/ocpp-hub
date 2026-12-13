@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable, Coroutine
 from datetime import time
 from pathlib import Path
+from typing import Any
 
 import voluptuous as vol
-from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
+from homeassistant.core import Event, HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
@@ -313,6 +315,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: OcppHubConfigEntry) -> b
         await _stop_runtime(central, mirror)
         raise
     entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
+    if mirror is not None:
+        entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _stop_mirror_on_shutdown(mirror)))
     _LOGGER.info(
         "[build %s] OCPP Hub listening on port %s, vendor mirror %s", build, central.port, "on" if mirror else "off"
     )
@@ -325,8 +329,20 @@ async def _async_reload_entry(hass: HomeAssistant, entry: OcppHubConfigEntry) ->
     await hass.config_entries.async_reload(entry.entry_id)
 
 
+# The stop-event handler that stops the mirror and so saves what it still owes the vendor. Home Assistant does not
+# unload entries when it shuts down, so without it the queue would be lost on every restart. The links are stopped
+# before the queue is read: a snapshot of links that keep sending would replay frames the vendor already took, which
+# turns a delivered stop into a false missed charge and a delivered start into a second open transaction.
+def _stop_mirror_on_shutdown(mirror: VendorMirror) -> Callable[[Event], Coroutine[Any, Any, None]]:
+    # Stop the mirror when Home Assistant stops; storage writes the saved queue at its final save.
+    async def stop(_event: Event) -> None:
+        await mirror.stop()
+
+    return stop
+
+
 # Close the server, then the mirror, and close the mirror even when closing the server raised.
-# No link to the vendor may outlive the entry. Frames still waiting for the vendor are lost; the README lists that.
+# No link to the vendor may outlive the entry. Stopping the mirror saves the frames still waiting for the vendor.
 async def _stop_runtime(central: CentralSystem, mirror: VendorMirror | None) -> None:
     try:
         await central.stop()
