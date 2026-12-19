@@ -41,6 +41,78 @@ def test_units_are_converted_and_phases_keyed() -> None:
     assert sample.sampled_at == datetime(2026, 10, 20, 17, 59, 50, tzinfo=UTC)
 
 
+# Intent: a sole energy register reported under one phase is accepted as the charger's energy reading.
+# Why: a single-phase charger such as the Zeeda wallbox reports its register with phase L1, and ignoring it left the
+# cumulative and current-session energy unknown.
+def test_a_sole_phase_energy_register_is_used_as_the_total() -> None:
+    payload = {
+        "meterValue": [
+            {
+                "timestamp": "2026-10-20T17:59:50Z",
+                "sampledValue": [
+                    {
+                        "value": "109472",
+                        "context": "Sample.Periodic",
+                        "format": "Raw",
+                        "measurand": "Energy.Active.Import.Register",
+                        "phase": "L1",
+                        "location": "Outlet",
+                        "unit": "Wh",
+                    }
+                ],
+            }
+        ]
+    }
+
+    sample = parse_meter_values(payload, NOW)
+
+    assert sample is not None and sample.energy_wh == 109472.0
+
+
+# Intent: a total energy register wins over a phase register, repeated samples of one phase keep the last value, and
+# two phase registers without a total are not guessed as a total.
+# Why: adding phases up or picking one would make the cumulative energy sensor report energy that was never delivered.
+def test_total_energy_wins_and_multiple_phases_are_not_guessed() -> None:
+    total = {
+        "meterValue": [
+            {
+                "sampledValue": [
+                    {"measurand": "Energy.Active.Import.Register", "value": "109000", "unit": "Wh"},
+                    {"measurand": "Energy.Active.Import.Register", "phase": "L1", "value": "109472", "unit": "Wh"},
+                ]
+            }
+        ]
+    }
+    phases = {
+        "meterValue": [
+            {
+                "sampledValue": [
+                    {"measurand": "Energy.Active.Import.Register", "phase": "L1", "value": "109472", "unit": "Wh"},
+                    {"measurand": "Energy.Active.Import.Register", "phase": "L2", "value": "109480", "unit": "Wh"},
+                ]
+            }
+        ]
+    }
+    repeated = {
+        "meterValue": [
+            {
+                "sampledValue": [
+                    {"measurand": "Energy.Active.Import.Register", "phase": "L1", "value": "109472", "unit": "Wh"},
+                    {"measurand": "Energy.Active.Import.Register", "phase": "L1", "value": "109500", "unit": "Wh"},
+                ]
+            }
+        ]
+    }
+
+    with_total = parse_meter_values(total, NOW)
+    two_phases = parse_meter_values(phases, NOW)
+    same_phase = parse_meter_values(repeated, NOW)
+
+    assert with_total is not None and with_total.energy_wh == 109000.0
+    assert two_phases is not None and two_phases.energy_wh is None
+    assert same_phase is not None and same_phase.energy_wh == 109500.0
+
+
 # Intent: without a total power the per-phase powers are summed.
 # Why: some chargers report power per phase only, and the total is what the entity shows.
 def test_power_is_summed_over_phases_when_no_total_is_given() -> None:

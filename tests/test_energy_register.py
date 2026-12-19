@@ -13,6 +13,7 @@ from ocpp_hub_core.energy_register import (
     charge_start_register,
     next_register,
     rebased_start,
+    stop_register,
 )
 from ocpp_hub_core.model import ChargeMemory
 
@@ -57,6 +58,30 @@ def _clock(timestamp: str, register_kwh: float) -> dict[str, Any]:
     }
 
 
+# A periodic MeterValues payload of a single-phase charger, with the energy register under phase L1 as in issue 34.
+def _single_phase_energy(transaction_id: int, timestamp: str, energy_wh: float) -> dict[str, Any]:
+    return {
+        "connectorId": 1,
+        "transactionId": transaction_id,
+        "meterValue": [
+            {
+                "timestamp": timestamp,
+                "sampledValue": [
+                    {
+                        "value": str(energy_wh),
+                        "context": "Sample.Periodic",
+                        "format": "Raw",
+                        "measurand": "Energy.Active.Import.Register",
+                        "phase": "L1",
+                        "location": "Outlet",
+                        "unit": "Wh",
+                    }
+                ],
+            }
+        ],
+    }
+
+
 # Intent: a reading below the register at the start of the running charge is read as energy since that start; any
 # other reading is taken as it is.
 # Why: this is the one rule that turns the NEO's session-relative samples into the register.
@@ -76,6 +101,23 @@ def test_the_register_never_goes_back() -> None:
     assert not dropped.accepted and dropped.register_wh == 147445.0
     assert taken.accepted and taken.register_wh == 147445.0
     assert next_register(None, 40642.0, None).register_wh == 40642.0
+
+
+# Intent: a stop reading below the charge start is relative, one at or above it is absolute, and a lower stop reading
+# is refused without the young-charger relative fallback.
+# Why: the NEO's relative meterStop must still advance the register, while the Zeeda issue's lower absolute stop must
+# not lift it by the start register as a phantom relative reading.
+def test_a_stop_reading_is_relative_only_below_the_charge_start() -> None:
+    neo = stop_register(146803.0, 40642.0, 106803.0)
+    zeeda = stop_register(109472.0, 109468.0, 49384.0)
+    accepted = stop_register(109472.0, 109500.0, 49384.0)
+    young = stop_register(7500.0, 6800.0, 800.0)
+
+    assert neo.accepted and neo.register_wh == 147445.0 and neo.kind == KIND_RELATIVE
+    assert not zeeda.accepted and zeeda.register_wh == 109472.0 and zeeda.kind == KIND_ABSOLUTE
+    assert accepted.accepted and accepted.register_wh == 109500.0 and accepted.kind == KIND_ABSOLUTE
+    assert not young.accepted and young.register_wh == 7500.0
+    assert stop_register(None, 40642.0, 106803.0).register_wh == 147445.0
 
 
 # Intent: the register at the start of a charge is meterStart when it is a register, otherwise the known register.
@@ -166,8 +208,72 @@ async def test_a_charge_survives_a_restart_through_storage(start_hub) -> None:
     )
 
     assert hidden_until_read is None
-    assert readings.energy_kwh(after.listener.latest) == 146.803
+    # The stop frame carries the true final register, so the stop reading now advances the register to 147.445 kWh.
+    assert readings.energy_kwh(after.listener.latest) == 147.445
     assert len(after.listener.finished) == 1 and after.listener.finished[0].energy_wh == 40642.0
+
+
+# Intent: a single-phase L1 register gives cumulative and session energy, while a StopTransaction meterStop below the
+# last register is not taken.
+# Why: issue 34's Zeeda wallbox reports its register under L1 and its stop reading 109468 is below the sample 109472;
+# lowering the register would look like a meter reset to Home Assistant.
+async def test_a_single_phase_register_is_used_and_a_lower_stop_is_not_taken(start_hub) -> None:
+    hub = await start_hub()
+    charger = await hub.charger()
+    started = await charger.call(
+        "StartTransaction",
+        {"connectorId": 1, "idTag": "TAG1", "meterStart": 49384, "timestamp": "2026-12-18T10:00:00Z"},
+    )
+    tx = started[2]["transactionId"]
+    await charger.call("MeterValues", _single_phase_energy(tx, "2026-12-18T11:00:00Z", 109472))
+    live_energy = readings.energy_kwh(hub.listener.latest)
+    live_session = readings.session_energy_kwh(hub.listener.latest)
+    await charger.call(
+        "StopTransaction",
+        {
+            "transactionId": tx,
+            "meterStop": 109468,
+            "timestamp": "2026-12-18T11:05:00Z",
+            "reason": "EVDisconnected",
+        },
+    )
+
+    assert live_energy == 109.472 and live_session == 60.088
+    assert readings.energy_kwh(hub.listener.latest) == 109.472
+    assert hub.listener.finished[0].energy_wh == 60084.0
+
+
+# Intent: a valid non-regressive StopTransaction meterStop advances the cumulative register and survives a reconnect.
+# Why: the stop frame can carry the final energy reading after the last MeterValues, and the dashboard must keep it.
+async def test_a_valid_stop_reading_advances_the_register_and_survives_a_reconnect(start_hub) -> None:
+    hub = await start_hub()
+    charger = await hub.charger()
+    started = await charger.call(
+        "StartTransaction",
+        {"connectorId": 1, "idTag": "TAG1", "meterStart": 49384, "timestamp": "2026-12-18T10:00:00Z"},
+    )
+    tx = started[2]["transactionId"]
+    await charger.call("MeterValues", _single_phase_energy(tx, "2026-12-18T11:00:00Z", 109472))
+    live_session = readings.session_energy_kwh(hub.listener.latest)
+    await charger.call(
+        "StopTransaction",
+        {
+            "transactionId": tx,
+            "meterStop": 109500,
+            "timestamp": "2026-12-18T11:05:00Z",
+            "reason": "EVDisconnected",
+        },
+    )
+    stopped = readings.energy_kwh(hub.listener.latest)
+    await charger.close()
+    await charger.wait_closed()
+    again = await hub.charger()
+    await again.boot()
+
+    assert live_session == 60.088
+    assert stopped == 109.5
+    assert hub.listener.finished[0].energy_wh == 60116.0
+    assert readings.energy_kwh(hub.listener.latest) == 109.5
 
 
 # Intent: a clock-aligned reading is always the register, and on a young charger a relative reading at or above the
@@ -244,6 +350,35 @@ async def test_a_stop_without_reading_after_a_restart_keeps_its_energy(start_hub
 
     assert readings.energy_kwh(hub.listener.latest) is None
     assert hub.listener.finished[0].energy_wh == 29000.0
+
+
+# Intent: a stop reading that arrives while the register is hidden after a restart makes the register visible again.
+# Why: the stop can carry the final reading before the charger sends a fresh meter value, and the dashboard should not
+# wait for one more reading.
+async def test_a_stop_reading_reveals_a_register_hidden_after_a_restart(start_hub) -> None:
+    hub = await start_hub()
+    stored = {
+        "register_wh": 136000.0,
+        "charges": [
+            {
+                "connector_id": 1,
+                "transaction_id": 77,
+                "id_tag": "TAG1",
+                "meter_start_wh": 0,
+                "register_start_wh": 106803.0,
+                "started_at": "2026-11-09T23:30:20+00:00",
+            }
+        ],
+    }
+    hub.central.restore_charges({"TEST0001": ChargeMemory.from_dict(stored)})
+    charger = await hub.charger()
+    await charger.call(
+        "StopTransaction",
+        {"transactionId": 77, "meterStop": 147445, "timestamp": "2026-11-10T13:06:16Z"},
+    )
+
+    assert readings.energy_kwh(hub.listener.latest) == 147.445
+    assert hub.listener.finished[0].energy_wh == 40642.0
 
 
 # Intent: after a reset the next reading is taken as it is, even when it is far below the old register.
