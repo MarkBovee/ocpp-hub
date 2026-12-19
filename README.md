@@ -128,8 +128,10 @@ Every finished charge is kept in Home Assistant's storage without limit (about 3
 that is running while Home Assistant restarts is kept in storage too, so its stop after the restart is still recorded.
 
 `_energy` is the charger's absolute meter register and never goes back, so the Energy dashboard can use it. A reading
-that would make it go back is left out and logged at debug level. If the charger's meter is ever replaced or reset,
-the action `ocpp_hub.reset_energy_register` (optionally with `charger_id`) makes the sensor follow the new meter.
+that would make it go back is left out and logged at debug level. A single-phase charger that reports the register
+under one phase is supported, and a valid non-regressive `meterStop` also advances the register when a charge stops.
+If the charger's meter is ever replaced or reset, the action `ocpp_hub.reset_energy_register` (optionally with
+`charger_id`) makes the sensor follow the new meter.
 
 ## Schedules and the charging plan
 

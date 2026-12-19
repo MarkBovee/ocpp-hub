@@ -14,7 +14,7 @@ from typing import Any, Protocol
 from websockets.exceptions import ConnectionClosed
 
 from . import commands
-from .energy_register import as_absolute, charge_start_register, next_register, rebased_start
+from .energy_register import as_absolute, charge_start_register, next_register, rebased_start, stop_register
 from .frames import (
     ERROR_FORMATION_VIOLATION,
     ERROR_INTERNAL,
@@ -766,17 +766,33 @@ class ChargerSession:
         for connector in list(self._snapshot.connectors.values()):
             if connector.transaction_id == transaction_id:
                 finished = self._finished_session(connector, transaction_id, payload)
-                self._update_connector(
-                    replace(
-                        connector,
-                        transaction_id=None,
-                        id_tag=None,
-                        meter_start_wh=None,
-                        register_start_wh=None,
-                        started_at=None,
-                        stats=ChargeStats(),
-                    )
+                connectors = dict(self._snapshot.connectors)
+                connectors[connector.connector_id] = replace(
+                    connector,
+                    transaction_id=None,
+                    id_tag=None,
+                    meter_start_wh=None,
+                    register_start_wh=None,
+                    started_at=None,
+                    stats=ChargeStats(),
                 )
+                register = self._snapshot.register_wh
+                if finished.meter_start_wh is not None and finished.meter_stop_wh is not None:
+                    step = stop_register(self._known_register(), finished.meter_stop_wh, finished.meter_start_wh)
+                    if step.accepted:
+                        register = step.register_wh
+                    else:
+                        _LOGGER.debug(
+                            "Charger %s: meterStop %.1f Wh of transaction %s (read as %s, %.1f Wh absolute) is "
+                            "below the register %.1f Wh; not taken",
+                            self.cp_id,
+                            finished.meter_stop_wh,
+                            transaction_id,
+                            step.kind,
+                            step.absolute_wh,
+                            step.register_wh,
+                        )
+                self._update(connectors=connectors, register_wh=register)
                 self._listener.on_session_finished(finished)
                 if self._snapshot.limit_purpose == commands.PURPOSE_TX:
                     # A charge profile ends with its charge; the next charge is not limited by it.

@@ -72,7 +72,7 @@ def parse_meter_values(payload: dict[str, Any], now: datetime) -> MeterSample | 
     power: dict[str, float] = {}
     currents: dict[str, float] = {}
     voltages: dict[str, float] = {}
-    energy: float | None = None
+    energies: dict[str, float] = {}
     offered: float | None = None
     for sampled in latest.get("sampledValue", []):
         if not isinstance(sampled, dict):
@@ -82,8 +82,8 @@ def parse_meter_values(payload: dict[str, Any], now: datetime) -> MeterSample | 
         key = phase_key(sampled.get("phase"))
         if value is None or key is None:
             continue
-        if measurand == MEASURAND_ENERGY and key == PHASE_TOTAL:
-            energy = value
+        if measurand == MEASURAND_ENERGY:
+            energies[key] = value
         elif measurand == MEASURAND_POWER:
             power[key] = value
         elif measurand == MEASURAND_CURRENT:
@@ -92,6 +92,11 @@ def parse_meter_values(payload: dict[str, Any], now: datetime) -> MeterSample | 
             voltages[key] = value
         elif measurand == MEASURAND_OFFERED:
             offered = value if offered is None else max(offered, value)
+    # A total register wins; otherwise a sole phase register is the register of a single-phase charger. Two or more
+    # phase registers are not added up or guessed as a total.
+    energy = energies.get(PHASE_TOTAL)
+    if energy is None and len(energies) == 1:
+        energy = next(iter(energies.values()))
     total_power = power.get(PHASE_TOTAL, sum(power.values()) if power else None)
     return MeterSample(
         sampled_at=parse_timestamp(latest.get("timestamp"), now),

@@ -18,6 +18,10 @@ Not yet seen on the real charger.
 - A resync skips a charge whose own stop still waits for the vendor, also sends a finished charge that still holds a
   vendor transaction (its stop was lost), needs the charger to be connected, and forgets missed charges that are not in
   the history.
+- Fix: single-phase chargers that report `Energy.Active.Import.Register` with `phase` `L1` (as reported for the Zeeda
+  wallbox in issue 34) now show their cumulative and current-session energy. A total register still has priority, and
+  two or more phase registers are not added up or guessed as a total. A valid, non-regressive `meterStop` also advances
+  the energy register when a charge stops. Tested with a fake charger, not yet seen on a real charger.
 
 ## 0.3.0
 

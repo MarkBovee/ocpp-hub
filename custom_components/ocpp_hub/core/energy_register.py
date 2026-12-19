@@ -55,6 +55,17 @@ def next_register(
     return RegisterStep(register_wh=absolute, accepted=True, kind=kind, absolute_wh=absolute)
 
 
+# The register after a StopTransaction meterStop reading. Below the charge start it is energy since that start (the
+# NEO's relative stop reading); at or above it, it is the absolute register itself, with no young-charger relative
+# fallback, so a stop reading just below the last meter value cannot turn into a phantom jump. The reading is refused
+# when it would make the register go back.
+def stop_register(current_wh: float | None, meter_stop_wh: float, charge_start_wh: float | None) -> RegisterStep:
+    absolute, kind = as_absolute(meter_stop_wh, charge_start_wh)
+    if current_wh is not None and absolute < current_wh:
+        return RegisterStep(register_wh=current_wh, accepted=False, kind=kind, absolute_wh=absolute)
+    return RegisterStep(register_wh=absolute, accepted=True, kind=kind, absolute_wh=absolute)
+
+
 # The register at the start of a charge, or None when it cannot be known yet. With the register known, a meterStart
 # below it is energy since the start (the NEO sends 0), so the register is the start. Without it (a first connection,
 # or only a stored register that may be behind after Home Assistant was down) only a meterStart above zero and not below
